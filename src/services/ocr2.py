@@ -1,12 +1,9 @@
 import base64
 import json
-import mimetypes
 import time
-from typing import List
 
 import requests
 import openai
-from fastapi import UploadFile
 
 from src.core.config import (
     OPENROUTER_API_KEY,
@@ -18,11 +15,9 @@ from src.core.config import (
     AZURE_OCR2_ENDPOINT,
     AZURE_OCR2_DEPLOYMENT,
     API_VERSION,
-    MIN_OCR_CHARS,
-    MIN_OCR_LINES,
     MAX_OCR_CHARS_PER_CHUNK,
 )
-from src.utils.text_helpers import _score_text, pre_normalize_ocr, chunk_text
+from src.utils.text_helpers import pre_normalize_ocr, chunk_text
 
 # ===================== HELPERS =====================
 def encode_image_bytes(image_bytes: bytes) -> str:
@@ -31,11 +26,6 @@ def encode_image_bytes(image_bytes: bytes) -> str:
 def image_bytes_to_data_url(image_bytes: bytes, mime_type: str = "image/png") -> str:
     b64 = encode_image_bytes(image_bytes)
     return f"data:{mime_type};base64,{b64}"
-
-def has_latin_english(s: str) -> bool:
-    import re
-    LAT_EN_RE = re.compile(r"[A-Za-z]")
-    return bool(LAT_EN_RE.search(s or ""))
 
 def has_cyrillic(s: str) -> bool:
     import re
@@ -239,12 +229,9 @@ OCR səhv → düzgün (orientir; yenə də yalnız şəkildən oxuna biləni ya
 ========================================
 Diakritiklər:
 - "Abseron/Absheron" → "Abşeron"
-<<<<<<< HEAD
 - "yanmasında" → "yarımadasında"
 - "yanmalarında" → "yarımadasında"
 - "yaşmasında" → "yarımadasında"
-=======
->>>>>>> d8cc972b6bdc1329050d6af9e91d95dab9a76734
 - "Suraxani" → "Suraxanı"
 - "Ramani/Ramani" → "Ramana"
 - "bioremediasiya/bioremediasiya" → "bioremediasiya" (diakritiklər qorunsun)
@@ -351,7 +338,6 @@ def run_ocr2_pipeline(image_bytes: bytes, mime_type: str = "image/png") -> str:
     """
     # 1) OpenRouter
     ministral_raw = openrouter_ocr_ministral(image_bytes, mime_type)
-    chars, lines = _score_text(ministral_raw)
 
     if not ministral_raw.strip():
         return ""

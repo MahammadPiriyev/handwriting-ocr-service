@@ -1,6 +1,5 @@
 import os
 import re
-from pathlib import Path
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -44,12 +43,6 @@ AZURE_OCR2_DEPLOYMENT = os.getenv("AZURE_OPENAI_DEPLOYMENT", "").strip()
 CHAT_API_KEY = os.getenv("CHAT_API_KEY", "").strip()
 CHAT_BASE_URL = os.getenv("CHAT_BASE_URL", "https://api.openai.com/v1").strip().rstrip("/")
 CHAT_MODEL = os.getenv("CHAT_MODEL", "gpt-oss-120b").strip()
-
-# Storage paths
-BASE_DIR = Path(__file__).parent.parent.parent
-DATA_DIR = BASE_DIR / "data"
-OCR_DOCS_DIR = DATA_DIR / "ocr_docs"
-OCR_DOCS_DIR.mkdir(parents=True, exist_ok=True)
 
 # Database
 DB_HOST = os.getenv("DB_HOST", "").strip()

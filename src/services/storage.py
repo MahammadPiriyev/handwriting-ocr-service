@@ -1,7 +1,7 @@
 import json
 import uuid
 from datetime import datetime
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Dict, Any, List, Tuple
 
 try:
     import psycopg2
@@ -14,7 +14,6 @@ from src.core.config import (
     DB_NAME,
     DB_USER,
     DB_PASS,
-    OCR_DOCS_DIR,
 )
 
 def get_db_connection():
@@ -59,15 +58,6 @@ def save_ocr_document(pdf_name: str, ocr_results: list) -> str:
     except Exception as e:
         print("Error saving to database:", e)
         return ""
-
-def load_ocr_document(doc_id: str) -> Optional[Dict[str, Any]]:
-    """Load OCR document by ID"""
-    doc_path = OCR_DOCS_DIR / f"{doc_id}.json"
-    if not doc_path.exists():
-        return None
-    
-    with open(doc_path, 'r', encoding='utf-8') as f:
-        return json.load(f)
 
 def get_all_documents() -> List[Tuple[str, List[Dict[str, Any]]]]:
     """Fetches all documents from the database."""

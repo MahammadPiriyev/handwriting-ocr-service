@@ -5,7 +5,6 @@ from typing import List
 
 import fitz  # PyMuPDF
 import requests
-from fastapi import UploadFile
 
 from src.core.config import (
     VISION_RETRIES,

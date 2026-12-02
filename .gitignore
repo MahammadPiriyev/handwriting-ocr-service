@@ -24,10 +24,6 @@ var/
 *.egg
 MANIFEST
 
-# Python cache
-__pycache__/
-*.pyc
-
 # Virtual environments
 venv/
 ENV/

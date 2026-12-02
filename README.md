@@ -32,7 +32,7 @@ The service is composed of modular components orchestrated by a FastAPI backend.
 
 - **Processing Pipelines**:
 
-  - **Ingestion**: Handles `application/pdf` and `image/*` content types. PDFs are rendered into PNG images per page via PyMuPDF.
+  - **Ingestion**: Handles `application/pdf` and `image/*` content types. PyMuPDF renders each PDF page into a JPEG image.
   - **OCR & Correction**:
     - Raw text is extracted by an external OCR provider (Google Vision or OpenRouter).
     - The extracted text is corrected by an LLM (Azure OpenAI) using a detailed system prompt (`OCR_SYSTEM_PROMPT`) specialized for Azerbaijani/Russian technical terms.
@@ -41,7 +41,7 @@ The service is composed of modular components orchestrated by a FastAPI backend.
 - **Retrieval-Augmented Generation (RAG)**:
   - The `/llm` endpoint receives a user query.
   - It fetches all documents from the PostgreSQL database.
-  - `rank-bm25` is used to find the most relevant text chunks from the entire document corpus.
+  - It matches the query or a keyword against page text and extracts up to three snippets per document.
   - These chunks are injected as context into a final LLM prompt to generate a grounded answer.
 
 ## Getting Started
@@ -105,15 +105,13 @@ The application is configured using environment variables.
 | `DB_PASS`                 | Database password.                                      |
 | **OCR Pipeline v1**       |                                                         |
 | `GOOGLE_VISION_API_KEY`   | API key for Google Cloud Vision.                        |
-| `AZURE_OPENAI_API_KEY`    | Key for Azure OpenAI (used for text cleanup).           |
-| `AZURE_OPENAI_ENDPOINT`   | Endpoint for your Azure OpenAI resource.                |
-| `AZURE_OPENAI_DEPLOYMENT` | Deployment name for the cleanup model (e.g., GPT-4).    |
+| `AZURE_OPENAI_API_KEY`    | Azure OpenAI key used by both OCR pipelines.             |
+| `AZURE_OPENAI_ENDPOINT`   | Azure OpenAI endpoint used by both OCR pipelines.        |
+| `AZURE_OPENAI_DEPLOYMENT` | Azure deployment used by both OCR pipelines.             |
 | **OCR Pipeline v2**       |                                                         |
+| `OPENROUTER_API_URL`      | OpenRouter chat completions URL.                         |
 | `OPENROUTER_API_KEY`      | API key for OpenRouter.ai.                              |
 | `OPENROUTER_MODEL`        | Model to use for OCR (e.g., `mistralai/ministral-..`).  |
-| `AZURE_OCR2_API_KEY`      | Key for the secondary Azure service (if different).     |
-| `AZURE_OCR2_ENDPOINT`     | Endpoint for the secondary Azure service.               |
-| `AZURE_OCR2_DEPLOYMENT`   | Deployment name for the v2 cleanup model (e.g., Llama). |
 | **RAG Chat Endpoint**     |                                                         |
 | `CHAT_API_KEY`            | API key for the final chat generation model.            |
 | `CHAT_BASE_URL`           | Base URL for the chat model's API.                      |
@@ -178,7 +176,7 @@ Initiates a RAG chat session based on all processed documents.
       {
         "pdf_name": "document.pdf",
         "page_number": 1,
-        "text_chunk": "Relevant text chunk from the document..."
+        "content": "Relevant text chunk from the document..."
       }
     ],
     "answer": "Based on the provided documents, the Məhsuldar Qat formation shows..."
@@ -188,33 +186,16 @@ Initiates a RAG chat session based on all processed documents.
 ## Project Structure
 
 ```
-T800-socar-ai/
-├── data/
-│   └── ocr_cache/        # Caches raw responses from external OCR services
+handwriting-ocr-service/
 ├── src/
 │   ├── api/              # FastAPI application, endpoints, and Pydantic models
 │   ├── core/             # Configuration loading and system prompts
-│   └── services/         # Business logic for OCR, storage, and LLM/RAG
+│   ├── services/         # Business logic for OCR, storage, and LLM/RAG
+│   └── utils/            # OCR text helpers
 ├── .env.sample           # Environment variable template
+├── main.py               # Uvicorn entry point
 ├── requirements.txt      # Project dependencies
-├── verify_ocr2.py        # Standalone test script for the v2 OCR endpoint
-└── README.md
-```
-
-## Project Structure
-
-```
-T800-socar-ai/
-├── data/
-│   └── ocr_cache/        # Caches responses from OCR services
-├── src/
-│   ├── api/              # FastAPI application, endpoints, and models
-│   ├── core/             # Configuration and core settings
-│   └── services/         # Business logic for OCR, storage, and LLM
-├── .env.sample           # Sample environment variables
-├── .gitignore
-├── requirements.txt      # Project dependencies
-├── verify_ocr2.py        # Test script for the v2 OCR endpoint
+├── verify_*.py           # Local verification scripts
 └── README.md
 ```
 
