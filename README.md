@@ -12,6 +12,7 @@ A high-performance FastAPI service for document OCR, LLM-based text correction, 
   - [Prerequisites](#prerequisites)
   - [Installation](#installation)
 - [Configuration](#configuration)
+  - [Database Setup](#database-setup)
 - [Usage](#usage)
   - [Running the API Server](#running-the-api-server)
   - [API Reference](#api-reference)
@@ -119,6 +120,16 @@ The application is configured using environment variables.
 
 > **Note**: An `AuthenticationError` in the logs or API response indicates an invalid API key or endpoint. Verify these values in your cloud provider's dashboard.
 
+### Database Setup
+
+Create the PostgreSQL database named in `DB_NAME`, then apply the schema before starting the API. Use the host, port, database, and user from your configuration in the command below. The user running the migration needs permission to create a table in the application's schema.
+
+```sh
+psql -h db-host -p 5432 -U db-user -d db-name -W -v ON_ERROR_STOP=1 -f migrations/001_create_history.sql
+```
+
+The migration can be run again and preserves an existing `history` table. If you use a separate database role for the API, grant it `SELECT` and `INSERT` on `history`.
+
 ## Usage
 
 ### Running the API Server
@@ -136,6 +147,8 @@ The API will be available at `http://127.0.0.1:8000`.
 #### `POST /ocr/v1` and `POST /ocr/v2`
 
 Processes a document and stores the corrected text.
+
+- **Storage failure (503 Service Unavailable)** occurs if PostgreSQL cannot save the result.
 
 - **Request**: `multipart/form-data`
 
@@ -159,6 +172,8 @@ Processes a document and stores the corrected text.
 #### `POST /llm`
 
 Initiates a RAG chat session based on all processed documents.
+
+- **Storage failure (503 Service Unavailable)** occurs if PostgreSQL cannot read the document history.
 
 - **Request**: `application/json`
 
@@ -187,6 +202,7 @@ Initiates a RAG chat session based on all processed documents.
 
 ```
 handwriting-ocr-service/
+├── migrations/           # PostgreSQL schema setup
 ├── src/
 │   ├── api/              # FastAPI application, endpoints, and Pydantic models
 │   ├── core/             # Configuration loading and system prompts

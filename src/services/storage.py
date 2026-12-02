@@ -1,12 +1,10 @@
 import json
 import uuid
+from contextlib import closing
 from datetime import datetime
 from typing import Dict, Any, List, Tuple
 
-try:
-    import psycopg2
-except ImportError:
-    psycopg2 = None
+import psycopg2
 
 from src.core.config import (
     DB_HOST,
@@ -17,8 +15,6 @@ from src.core.config import (
 )
 
 def get_db_connection():
-    if psycopg2 is None:
-        raise RuntimeError("psycopg2 module not found. Database features are unavailable.")
     return psycopg2.connect(
         host=DB_HOST,
         port=DB_PORT,
@@ -31,10 +27,7 @@ def save_ocr_document(pdf_name: str, ocr_results: list) -> str:
     doc_id = str(uuid.uuid4())
     created_at = datetime.utcnow()
 
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
+    with closing(get_db_connection()) as conn, conn, conn.cursor() as cursor:
         cursor.execute(
             """
             INSERT INTO history (id, doc_id, doc_name, ocr_results, created_at)
@@ -49,31 +42,10 @@ def save_ocr_document(pdf_name: str, ocr_results: list) -> str:
             )
         )
 
-        conn.commit()
-        cursor.close()
-        conn.close()
-
-        return doc_id
-
-    except Exception as e:
-        print("Error saving to database:", e)
-        return ""
+    return doc_id
 
 def get_all_documents() -> List[Tuple[str, List[Dict[str, Any]]]]:
     """Fetches all documents from the database."""
-    try:
-        conn = get_db_connection()
-        cursor = conn.cursor()
-
+    with closing(get_db_connection()) as conn, conn, conn.cursor() as cursor:
         cursor.execute("SELECT doc_name, ocr_results FROM history")
-        rows = cursor.fetchall()
-
-        cursor.close()
-        conn.close()
-
-        return rows
-
-    except Exception as e:
-        print(f"Database error while fetching all documents: {e}")
-        # In a real app, you'd raise a custom exception
-        raise
+        return cursor.fetchall()

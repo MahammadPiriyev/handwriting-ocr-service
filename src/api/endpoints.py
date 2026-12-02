@@ -1,6 +1,8 @@
+import logging
 from typing import List, Dict, Any
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from psycopg2 import Error as DatabaseError
 
 from src.api.models import ChatMessage
 from src.core.config import DPI
@@ -16,6 +18,15 @@ from fastapi.responses import RedirectResponse
 
 
 app = FastAPI(title="SOCAR OCR + LLM API", version="1.0.0")
+logger = logging.getLogger(__name__)
+
+
+def _store_ocr_results(filename: str, results: List[Dict[str, Any]]) -> None:
+    try:
+        save_ocr_document(filename, results)
+    except DatabaseError as exc:
+        logger.exception("Could not save OCR results")
+        raise HTTPException(status_code=503, detail="Could not save OCR results") from exc
 
 
 @app.get("/", include_in_schema=False)
@@ -57,14 +68,13 @@ async def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
             raw_txt = run_vision_ocr_best(page["bytes"])
             cleaned = clean_with_azure_pipeline(raw_txt) if (raw_txt or "").strip() else ""
             results.append({"page_number": idx, "MD_text": cleaned})
-        
-        save_ocr_document(file.filename, results)
-        
-        return results
-        
+
     except Exception as e:
         print(f"OCR failed with error: {repr(e)}")
         raise HTTPException(status_code=500, detail=f"OCR failed: {repr(e)}")
+
+    _store_ocr_results(file.filename or "", results)
+    return results
 
 
 @app.post("/ocr/v2")
@@ -106,14 +116,12 @@ async def ocr2_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
             cleaned = run_ocr2_pipeline(raw, mime_type=mime)
             results.append({"page_number": 1, "MD_text": cleaned})
 
-        # Save result to storage (reusing existing storage logic)
-        save_ocr_document(file.filename, results)
-        
-        return results
-        
     except Exception as e:
         print(f"OCR2 failed with error: {repr(e)}")
         raise HTTPException(status_code=500, detail=f"OCR2 failed: {repr(e)}")
+
+    _store_ocr_results(file.filename or "", results)
+    return results
 
 
 @app.post("/llm")
@@ -129,20 +137,20 @@ async def llm_endpoint(messages: List[ChatMessage]) -> Dict[str, Any]:
     if not last_user_message:
         raise HTTPException(status_code=400, detail="No user message found")
 
-    all_sources = []
     try:
         all_docs = get_all_documents()
-        for doc_name, ocr_results in all_docs:
-            sources = find_relevant_sources(
-                query=last_user_message,
-                pdf_name=doc_name,
-                pages=ocr_results
-            )
-            all_sources.extend(sources)
+    except DatabaseError as exc:
+        logger.exception("Could not read OCR history")
+        raise HTTPException(status_code=503, detail="Could not read OCR history") from exc
 
-    except Exception as e:
-        # Assuming get_all_documents might raise an exception
-        raise HTTPException(status_code=500, detail=f"Database error: {e}")
+    all_sources = []
+    for doc_name, ocr_results in all_docs:
+        sources = find_relevant_sources(
+            query=last_user_message,
+            pdf_name=doc_name,
+            pages=ocr_results
+        )
+        all_sources.extend(sources)
 
     answer = generate_chat_response(messages, all_sources)
 
