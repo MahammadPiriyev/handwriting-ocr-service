@@ -29,6 +29,9 @@ def pre_normalize_ocr(text: str) -> str:
     return t
 
 def chunk_text(text: str, max_chars: int = 9000) -> List[str]:
+    if max_chars < 1:
+        raise ValueError("max_chars must be positive")
+
     text = (text or "").strip()
     if not text:
         return []
@@ -40,13 +43,23 @@ def chunk_text(text: str, max_chars: int = 9000) -> List[str]:
         p = para.strip()
         if not p:
             continue
-        add = len(p) + 2
-        if buf and buf_len + add > max_chars:
-            parts.append("\n\n".join(buf).strip())
-            buf, buf_len = [p], len(p)
-        else:
-            buf.append(p)
-            buf_len += add
+        if buf and buf_len + 2 + len(p) > max_chars:
+            parts.append("\n\n".join(buf))
+            buf, buf_len = [], 0
+
+        start = 0
+        while len(p) - start > max_chars:
+            end = start + max_chars
+            boundary = max(p.rfind(" ", start, end), p.rfind("\n", start, end))
+            if boundary > start:
+                end = boundary + 1
+            parts.append(p[start:end].strip())
+            start = end
+
+        remainder = p[start:].strip()
+        if remainder:
+            buf_len += len(remainder) + (2 if buf else 0)
+            buf.append(remainder)
     if buf:
-        parts.append("\n\n".join(buf).strip())
-    return parts
+        parts.append("\n\n".join(buf))
+    return [part for part in parts if part]

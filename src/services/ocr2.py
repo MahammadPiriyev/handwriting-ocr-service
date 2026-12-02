@@ -17,6 +17,7 @@ from src.core.config import (
     API_VERSION,
     MAX_OCR_CHARS_PER_CHUNK,
 )
+from src.services.ocr_provider import OCRProviderError, completion_text
 from src.utils.text_helpers import pre_normalize_ocr, chunk_text
 
 # ===================== HELPERS =====================
@@ -97,17 +98,16 @@ def openrouter_ocr_ministral(image_bytes: bytes, mime_type: str = "image/png") -
                 timeout=OPENROUTER_TIMEOUT,
             )
             if r.status_code != 200:
-                raise RuntimeError(f"OpenRouter HTTP {r.status_code}: {r.text}")
+                raise OCRProviderError(f"OpenRouter returned HTTP {r.status_code}")
 
-            js = r.json()
-            content = (js.get("choices") or [{}])[0].get("message", {}).get("content", "")
-            return (content or "").strip()
+            return completion_text(r.json(), "OpenRouter")
 
-        except Exception as e:
-            last_err = e
-            time.sleep(2 ** (attempt - 1))
+        except (requests.RequestException, ValueError, OCRProviderError) as exc:
+            last_err = exc
+            if attempt < OPENROUTER_RETRIES:
+                time.sleep(2 ** (attempt - 1))
 
-    raise RuntimeError(f"OpenRouter OCR error: {last_err}")
+    raise OCRProviderError("OpenRouter OCR failed") from last_err
 
 # ===================== AZURE CALL: IMAGE + MINISTRAL OCR =====================
 SYSTEM_PROMPT = r"""
@@ -278,6 +278,8 @@ def azure_fix_with_image_and_ministral(
         api_key=AZURE_OCR2_API_KEY,
         api_version=API_VERSION,
         azure_endpoint=AZURE_OCR2_ENDPOINT,
+        max_retries=0,
+        timeout=60.0,
     )
 
     data_url = image_bytes_to_data_url(image_bytes, mime_type)
@@ -322,12 +324,13 @@ Tapşırıq:
                 temperature=0.0,
                 max_tokens=5000,
             )
-            return (resp.choices[0].message.content or "").strip()
-        except Exception as e:
-            last_err = e
-            time.sleep(2 ** (attempt - 1))
+            return completion_text(resp.model_dump(), "Azure OCR v2 cleanup")
+        except (openai.APIError, OCRProviderError, AttributeError, ValueError) as exc:
+            last_err = exc
+            if attempt < 3:
+                time.sleep(2 ** (attempt - 1))
 
-    raise RuntimeError(f"Azure OCR2 call failed: {last_err}")
+    raise OCRProviderError("Azure OCR v2 cleanup failed") from last_err
 
 def run_ocr2_pipeline(image_bytes: bytes, mime_type: str = "image/png") -> str:
     """
@@ -349,35 +352,26 @@ def run_ocr2_pipeline(image_bytes: bytes, mime_type: str = "image/png") -> str:
     # 3) Azure repair per part
     cleaned_parts = []
     for i, part in enumerate(parts, 1):
-        cleaned_parts.append(
-            azure_fix_with_image_and_ministral(
+        hint = f"(Hissə {i}/{len(parts)})"
+        if len(parts) > 1:
+            hint += (
+                " Şəkildən yalnız aşağıdakı xam mətnə uyğun hissəni dəqiqləşdir."
+                " Səhifənin qalan mətnini qaytarma."
+            )
+        cleaned = azure_fix_with_image_and_ministral(
+            ocr_text=part,
+            image_bytes=image_bytes,
+            mime_type=mime_type,
+            pass_hint=hint,
+        )
+
+        if has_cyrillic(part) and not has_cyrillic(cleaned):
+            cleaned = azure_fix_with_image_and_ministral(
                 ocr_text=part,
                 image_bytes=image_bytes,
                 mime_type=mime_type,
-                pass_hint=f"(Hissə {i}/{len(parts)})",
+                pass_hint=hint + " Bu hissədə Kiril mətni var. Orijinal Kiril qrafikasını saxla.",
             )
-        )
+        cleaned_parts.append(cleaned)
 
-    cleaned = "\n\n".join([p for p in cleaned_parts if p]).strip()
-
-    # Final pass: if raw had Cyrillic but cleaned lost it, force another image-guided pass
-    # with even stronger instructions
-    if has_cyrillic(ocr_ready) and (not has_cyrillic(cleaned)):
-        # Create a more explicit instruction for Cyrillic preservation
-        cyrillic_hint = """(FINAL PASS - CRITICAL INSTRUCTION)
-        Diqqət: Bu səhifədə Kiril qrafikasında yazılmış mətn var. 
-        Bu Kiril mətni AZƏRBAYCAN LATIN QRAFİKASINA ÇEVİRMƏ.
-        Orijinal Kiril qrafikasını saxla.
-        Qayda: Hər hansı Kiril mətn (Azərbaycan və ya Rus dili) → Orijinal Kiril qrafikası saxlanılmalıdır.
-        Transliterasiya YOXDUR: Kiril mətni heç bir halda Latın qrafikasına çevirmə.
-        Nümunə: "Петрофизики параметрлер" → "Петрофизики параметрлер" (Kiril qalsın)
-        Nümunə: "Нефтяная скважина" → "Нефтяная скважина" (Kiril qalsın)"""
-        
-        cleaned = azure_fix_with_image_and_ministral(
-            ocr_text=cleaned,
-            image_bytes=image_bytes,
-            mime_type=mime_type,
-            pass_hint=cyrillic_hint,
-        )
-
-    return cleaned
+    return "\n\n".join(part for part in cleaned_parts if part).strip()

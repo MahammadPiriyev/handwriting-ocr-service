@@ -148,6 +148,7 @@ The API will be available at `http://127.0.0.1:8000`.
 
 Processes a document and stores the corrected text.
 
+- **Provider failure (502 Bad Gateway)** occurs if an OCR provider fails to return a usable response.
 - **Storage failure (503 Service Unavailable)** occurs if PostgreSQL cannot save the result.
 
 - **Request**: `multipart/form-data`

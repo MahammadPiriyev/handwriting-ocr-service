@@ -19,6 +19,7 @@ from src.core.config import (
     DEPLOYMENT_NAME,
     OCR_SYSTEM_PROMPT
 )
+from src.services.ocr_provider import OCRProviderError, completion_text
 from src.utils.text_helpers import _score_text, pre_normalize_ocr, chunk_text
 
 
@@ -44,51 +45,56 @@ def _vision_call(feature_type: str, image_bytes: bytes) -> str:
         timeout=VISION_TIMEOUT,
     )
 
-    data = r.json()
     if r.status_code != 200:
-        raise RuntimeError(f"Vision API xətası. Status={r.status_code}\n{data}")
+        raise OCRProviderError(f"Google Vision returned HTTP {r.status_code}")
 
-    resp0 = (data.get("responses") or [{}])[0]
-    if "error" in resp0:
-        raise RuntimeError(f"Vision response error: {resp0['error']}")
+    try:
+        resp0 = r.json()["responses"][0]
+        if not isinstance(resp0, dict):
+            raise TypeError("Expected an annotation result")
+        if "error" in resp0:
+            raise OCRProviderError("Google Vision returned an image annotation error")
 
-    if "fullTextAnnotation" in resp0 and "text" in resp0["fullTextAnnotation"]:
-        return resp0["fullTextAnnotation"]["text"] or ""
-
-    ta = resp0.get("textAnnotations") or []
-    if ta and "description" in ta[0]:
-        return ta[0]["description"] or ""
-
-    return ""
+        text = (resp0.get("fullTextAnnotation") or {}).get("text")
+        if text is None:
+            annotations = resp0.get("textAnnotations") or []
+            text = annotations[0].get("description") if annotations else None
+        if text is not None and not isinstance(text, str):
+            raise TypeError("Expected text content")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
+        raise OCRProviderError("Google Vision returned an invalid OCR response") from exc
+    return text or ""
 
 def run_vision_ocr_best(image_bytes: bytes) -> str:
     if not GOOGLE_VISION_API_KEY:
         raise RuntimeError("GOOGLE_VISION_API_KEY env-də set olunmayıb.")
 
-    best_text = ""
+    best_text = None
     best_score = (0, 0)
+    last_error = None
     feature_order = ["DOCUMENT_TEXT_DETECTION", "TEXT_DETECTION"]
 
     for attempt in range(1, VISION_RETRIES + 1):
         for ft in feature_order:
             try:
                 txt = _vision_call(ft, image_bytes)
-                score = _score_text(txt)
+            except (requests.RequestException, OCRProviderError) as exc:
+                last_error = exc
+                continue
 
-                if score > best_score:
-                    best_score = score
-                    best_text = txt
+            score = _score_text(txt)
+            if best_text is None or score > best_score:
+                best_score = score
+                best_text = txt
 
-                if score[0] >= MIN_OCR_CHARS and score[1] >= MIN_OCR_LINES:
-                    return txt
+            if score[0] >= MIN_OCR_CHARS and score[1] >= MIN_OCR_LINES:
+                return txt
 
-            except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
-                pass
-            except Exception:
-                pass
+        if attempt < VISION_RETRIES:
+            time.sleep(2 ** (attempt - 1))
 
-        time.sleep(2 ** (attempt - 1))
-
+    if best_text is None:
+        raise OCRProviderError("Google Vision OCR failed") from last_error
     return best_text
 
 def _azure_chat_url() -> str:
@@ -126,17 +132,13 @@ def azure_chat_completions(
         "max_tokens": max_tokens,
     }
 
-    r = requests.post(url, headers=headers, json=payload, timeout=timeout)
-    if r.status_code != 200:
-        raise RuntimeError(
-            f"Azure chat failed.\n"
-            f"URL: {url}\n"
-            f"Status: {r.status_code}\n"
-            f"Body: {r.text}"
-        )
-
-    data = r.json()
-    return (((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "").strip()
+    try:
+        r = requests.post(url, headers=headers, json=payload, timeout=timeout)
+        if r.status_code != 200:
+            raise OCRProviderError(f"Azure OCR cleanup returned HTTP {r.status_code}")
+        return completion_text(r.json(), "Azure OCR cleanup")
+    except (requests.RequestException, ValueError) as exc:
+        raise OCRProviderError("Azure OCR cleanup failed") from exc
 
 def azure_fix_text(ocr_text: str, pass_hint: str = "") -> str:
     if not AZURE_OPENAI_API_KEY:
@@ -178,12 +180,7 @@ def clean_with_azure_pipeline(raw_ocr: str) -> str:
     return cleaned
 
 def render_pdf_pages_to_images(pdf_bytes: bytes, dpi: int) -> List[dict]:
-    """Render each PDF page to a separate image.
-
-    Returns a list of dicts: {"bytes": <image bytes>, "mime": "image/png"}.
-    Images are encoded as PNG (lossless) so downstream pipelines can rely on
-    the mime type and raw bytes for further processing.
-    """
+    """Render each PDF page as JPEG bytes with the matching MIME type."""
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         zoom = dpi / 72.0
@@ -192,7 +189,7 @@ def render_pdf_pages_to_images(pdf_bytes: bytes, dpi: int) -> List[dict]:
         for i in range(len(doc)):
             pix = doc[i].get_pixmap(matrix=mat, alpha=False)
             img_bytes = pix.tobytes("jpeg")
-            out.append({"bytes": img_bytes})
+            out.append({"bytes": img_bytes, "mime": "image/jpeg"})
         return out
     finally:
         doc.close()

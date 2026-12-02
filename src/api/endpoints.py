@@ -2,6 +2,7 @@ import logging
 from typing import List, Dict, Any
 
 from fastapi import FastAPI, UploadFile, File, HTTPException
+from fastapi.responses import RedirectResponse
 from psycopg2 import Error as DatabaseError
 
 from src.api.models import ChatMessage
@@ -12,13 +13,34 @@ from src.services.ocr import (
     clean_with_azure_pipeline
 )
 from src.services.ocr2 import run_ocr2_pipeline
+from src.services.ocr_provider import OCRProviderError
 from src.services.storage import save_ocr_document, get_all_documents
 from src.services.llm import find_relevant_sources, generate_chat_response
-from fastapi.responses import RedirectResponse
 
 
 app = FastAPI(title="SOCAR OCR + LLM API", version="1.0.0")
 logger = logging.getLogger(__name__)
+IMAGE_MIME_BY_EXTENSION = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".tiff": "image/tiff",
+    ".bmp": "image/bmp",
+    ".webp": "image/webp",
+}
+
+
+def _ocr_upload_mime(file: UploadFile) -> str:
+    filename = (file.filename or "").lower()
+    content_type = (file.content_type or "").split(";", 1)[0].strip().lower()
+    if filename.endswith(".pdf") or content_type == "application/pdf":
+        return "application/pdf"
+    if content_type.startswith("image/"):
+        return content_type
+    for extension, mime in IMAGE_MIME_BY_EXTENSION.items():
+        if filename.endswith(extension):
+            return mime
+    raise HTTPException(status_code=400, detail="Only PDF or Image files are supported.")
 
 
 def _store_ocr_results(filename: str, results: List[Dict[str, Any]]) -> None:
@@ -38,29 +60,14 @@ async def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     """
     Accepts a PDF file upload and returns the extracted Markdown text for each page.
     """
-    filename = (file.filename or "").lower()
-    content_type = (file.content_type or "").lower()
-    
-    is_pdf_file = filename.endswith(".pdf") or content_type == "application/pdf"
-    
-    # Simple check for supported images if not PDF
-    # The pipeline logic handles bytes, but simple MIME check helps.
-    if not is_pdf_file and "image/" not in content_type:
-         # Fallback check by extension if content-type is octet-stream
-         known_exts = [".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".webp"]
-         if not any(filename.endswith(ext) for ext in known_exts):
-            raise HTTPException(
-                status_code=400, 
-                detail="Only PDF or Image files are supported."
-            )
-
+    mime = _ocr_upload_mime(file)
     raw = await file.read()
     
     try:
-        if is_pdf_file:
+        if mime == "application/pdf":
             pages = render_pdf_pages_to_images(raw, DPI)
         else:
-            pages = [{"bytes": raw, "mime": content_type if "image/" in content_type else "image/png"}]
+            pages = [{"bytes": raw, "mime": mime}]
 
         results: List[Dict[str, Any]] = []
 
@@ -69,9 +76,12 @@ async def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
             cleaned = clean_with_azure_pipeline(raw_txt) if (raw_txt or "").strip() else ""
             results.append({"page_number": idx, "MD_text": cleaned})
 
-    except Exception as e:
-        print(f"OCR failed with error: {repr(e)}")
-        raise HTTPException(status_code=500, detail=f"OCR failed: {repr(e)}")
+    except OCRProviderError as exc:
+        logger.warning("OCR v1 provider error: %s", exc)
+        raise HTTPException(status_code=502, detail="OCR provider failed") from exc
+    except Exception as exc:
+        logger.exception("OCR v1 failed")
+        raise HTTPException(status_code=500, detail="OCR processing failed") from exc
 
     _store_ocr_results(file.filename or "", results)
     return results
@@ -84,41 +94,26 @@ async def ocr2_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     Uses OpenRouter (Ministral) + Azure (Llama) pipeline.
     Returns the extracted Markdown text for each page.
     """
-    filename = (file.filename or "").lower()
-    content_type = (file.content_type or "").lower()
-    
-    is_pdf_file = filename.endswith(".pdf") or content_type == "application/pdf"
-    
-    # Simple check for supported images if not PDF
-    # The pipeline logic handles bytes, but simple MIME check helps.
-    if not is_pdf_file and "image/" not in content_type:
-         # Fallback check by extension if content-type is octet-stream
-         known_exts = [".png", ".jpg", ".jpeg", ".tiff", ".bmp", ".webp"]
-         if not any(filename.endswith(ext) for ext in known_exts):
-            raise HTTPException(
-                status_code=400, 
-                detail="Only PDF or Image files are supported."
-            )
-
+    mime = _ocr_upload_mime(file)
     raw = await file.read()
     results: List[Dict[str, Any]] = []
 
     try:
-        if is_pdf_file:
+        if mime == "application/pdf":
             pages = render_pdf_pages_to_images(raw, DPI)
-            for idx, page in enumerate(pages, start=1):
-                # Run OCR2 pipeline on each page image (mime is provided per page)
-                cleaned = run_ocr2_pipeline(page["bytes"], mime_type=page.get("mime", "image/png"))
-                results.append({"page_number": idx, "MD_text": cleaned})
         else:
-            # Single image
-            mime = content_type if "image/" in content_type else "image/png"
-            cleaned = run_ocr2_pipeline(raw, mime_type=mime)
-            results.append({"page_number": 1, "MD_text": cleaned})
+            pages = [{"bytes": raw, "mime": mime}]
 
-    except Exception as e:
-        print(f"OCR2 failed with error: {repr(e)}")
-        raise HTTPException(status_code=500, detail=f"OCR2 failed: {repr(e)}")
+        for idx, page in enumerate(pages, start=1):
+            cleaned = run_ocr2_pipeline(page["bytes"], mime_type=page["mime"])
+            results.append({"page_number": idx, "MD_text": cleaned})
+
+    except OCRProviderError as exc:
+        logger.warning("OCR v2 provider error: %s", exc)
+        raise HTTPException(status_code=502, detail="OCR provider failed") from exc
+    except Exception as exc:
+        logger.exception("OCR v2 failed")
+        raise HTTPException(status_code=500, detail="OCR processing failed") from exc
 
     _store_ocr_results(file.filename or "", results)
     return results
