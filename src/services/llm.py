@@ -10,6 +10,14 @@ from src.core.config import (
 )
 
 
+class ChatProviderError(RuntimeError):
+    """The chat provider could not return a usable answer."""
+
+
+class ChatProviderRateLimitError(ChatProviderError):
+    """The chat provider is still rate limiting after retries."""
+
+
 def find_relevant_sources(query: str, pdf_name: str, pages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Find relevant text snippets from document pages based on query"""
     sources = []
@@ -98,8 +106,8 @@ Qaydalar:
     # Validate and append user messages
     for msg in recent_messages:
         # Pydantic model to dict if needed, or dict cleanup
-        if hasattr(msg, "dict"):
-            m = msg.dict()
+        if hasattr(msg, "model_dump"):
+            m = msg.model_dump()
         else:
             m = dict(msg)
             
@@ -117,10 +125,8 @@ Qaydalar:
         "max_tokens": 500
     }
     
-    max_retries = 3
-    base_delay = 1
-    
-    for attempt in range(max_retries):
+    max_attempts = 3
+    for attempt in range(max_attempts):
         try:
             response = requests.post(
                 f"{CHAT_BASE_URL}/chat/completions",
@@ -128,22 +134,21 @@ Qaydalar:
                 json=payload,
                 timeout=30
             )
-            
-            if response.status_code == 200:
-                data = response.json()
-                return data["choices"][0]["message"]["content"].strip()
-            elif response.status_code == 429:
-                # Rate limit hit
-                if attempt < max_retries - 1:
-                    sleep_time = base_delay * (2 ** attempt)
-                    time.sleep(sleep_time)
-                    continue
-                else:
-                    return "Sistem çox yüklənib (Rate Limit), zəhmət olmasa bir az sonra yenidən cəhd edin."
-            else:
-                return f"LLM API xətası: {response.status_code}"
-                
-        except Exception as e:
-            return f"LLM çağırışı zamanı xəta: {str(e)}"
-    
-    return "Xəta baş verdi."
+        except requests.RequestException as exc:
+            raise ChatProviderError("Chat provider request failed") from exc
+
+        if response.status_code == 200:
+            try:
+                content = response.json()["choices"][0]["message"]["content"]
+                if not isinstance(content, str) or not content.strip():
+                    raise ValueError("Expected a non-empty text answer")
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                raise ChatProviderError("Chat provider returned an invalid answer") from exc
+            return content.strip()
+
+        if response.status_code != 429:
+            raise ChatProviderError(f"Chat provider returned HTTP {response.status_code}")
+        if attempt < max_attempts - 1:
+            time.sleep(2 ** attempt)
+
+    raise ChatProviderRateLimitError("Chat provider rate limit reached")

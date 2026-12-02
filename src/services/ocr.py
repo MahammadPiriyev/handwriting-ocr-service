@@ -1,6 +1,7 @@
 import base64
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import List
 
 import fitz  # PyMuPDF
@@ -21,6 +22,10 @@ from src.core.config import (
 )
 from src.services.ocr_provider import OCRProviderError, completion_text
 from src.utils.text_helpers import _score_text, pre_normalize_ocr, chunk_text
+
+
+# Keep all PyMuPDF rendering on one worker because it cannot run concurrently across threads.
+_pdf_renderer = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pdf-render")
 
 
 def encode_image_bytes(image_bytes: bytes) -> str:
@@ -181,6 +186,10 @@ def clean_with_azure_pipeline(raw_ocr: str) -> str:
 
 def render_pdf_pages_to_images(pdf_bytes: bytes, dpi: int) -> List[dict]:
     """Render each PDF page as JPEG bytes with the matching MIME type."""
+    return _pdf_renderer.submit(_render_pdf_pages, pdf_bytes, dpi).result()
+
+
+def _render_pdf_pages(pdf_bytes: bytes, dpi: int) -> List[dict]:
     doc = fitz.open(stream=pdf_bytes, filetype="pdf")
     try:
         zoom = dpi / 72.0

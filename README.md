@@ -51,8 +51,8 @@ Follow these instructions to set up the project on your local machine.
 
 ### Prerequisites
 
-- Python 3.8+
-- PostgreSQL server
+- Python 3.12
+- PostgreSQL server and the `psql` client
 - API keys for:
   - Google Cloud Vision
   - Azure OpenAI
@@ -118,8 +118,6 @@ The application is configured using environment variables.
 | `CHAT_BASE_URL`           | Base URL for the chat model's API.                      |
 | `CHAT_MODEL`              | Model name for chat generation (e.g., `gpt-oss-120b`).  |
 
-> **Note**: An `AuthenticationError` in the logs or API response indicates an invalid API key or endpoint. Verify these values in your cloud provider's dashboard.
-
 ### Database Setup
 
 Create the PostgreSQL database named in `DB_NAME`, then apply the schema before starting the API. Use the host, port, database, and user from your configuration in the command below. The user running the migration needs permission to create a table in the application's schema.
@@ -175,6 +173,8 @@ Processes a document and stores the corrected text.
 Initiates a RAG chat session based on all processed documents.
 
 - **Storage failure (503 Service Unavailable)** occurs if PostgreSQL cannot read the document history.
+- **Provider failure (502 Bad Gateway)** occurs if the chat provider fails to return a usable answer.
+- **Provider rate limit (503 Service Unavailable)** occurs if the chat provider still responds with `429` after retrying.
 
 - **Request**: `application/json`
 

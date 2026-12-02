@@ -15,7 +15,12 @@ from src.services.ocr import (
 from src.services.ocr2 import run_ocr2_pipeline
 from src.services.ocr_provider import OCRProviderError
 from src.services.storage import save_ocr_document, get_all_documents
-from src.services.llm import find_relevant_sources, generate_chat_response
+from src.services.llm import (
+    ChatProviderError,
+    ChatProviderRateLimitError,
+    find_relevant_sources,
+    generate_chat_response,
+)
 
 
 app = FastAPI(title="SOCAR OCR + LLM API", version="1.0.0")
@@ -56,12 +61,12 @@ async def root():
     return RedirectResponse(url="/docs", status_code=302)
 
 @app.post("/ocr/v1")
-async def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
+def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     """
     Accepts a PDF file upload and returns the extracted Markdown text for each page.
     """
     mime = _ocr_upload_mime(file)
-    raw = await file.read()
+    raw = file.file.read()
     
     try:
         if mime == "application/pdf":
@@ -88,14 +93,14 @@ async def ocr_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
 
 
 @app.post("/ocr/v2")
-async def ocr2_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
+def ocr2_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
     """
     Accepts a PDF or Image file upload.
     Uses OpenRouter (Ministral) + Azure (Llama) pipeline.
     Returns the extracted Markdown text for each page.
     """
     mime = _ocr_upload_mime(file)
-    raw = await file.read()
+    raw = file.file.read()
     results: List[Dict[str, Any]] = []
 
     try:
@@ -120,7 +125,7 @@ async def ocr2_endpoint(file: UploadFile = File(...)) -> List[Dict[str, Any]]:
 
 
 @app.post("/llm")
-async def llm_endpoint(messages: List[ChatMessage]) -> Dict[str, Any]:
+def llm_endpoint(messages: List[ChatMessage]) -> Dict[str, Any]:
     if not messages:
         raise HTTPException(status_code=400, detail="Empty chat history")
 
@@ -147,7 +152,14 @@ async def llm_endpoint(messages: List[ChatMessage]) -> Dict[str, Any]:
         )
         all_sources.extend(sources)
 
-    answer = generate_chat_response(messages, all_sources)
+    try:
+        answer = generate_chat_response(messages, all_sources)
+    except ChatProviderRateLimitError as exc:
+        logger.warning("%s", exc)
+        raise HTTPException(status_code=503, detail="Chat provider rate limit reached") from exc
+    except ChatProviderError as exc:
+        logger.warning("%s", exc)
+        raise HTTPException(status_code=502, detail="Chat provider failed") from exc
 
     return {
         "sources": all_sources,
